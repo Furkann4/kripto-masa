@@ -8,6 +8,9 @@ COINS = ["SOL", "XRP", "NEAR", "HYPE", "TIA", "AVAX",
          "ZEC", "BNB", "DOGE", "SUI", "PEPE"]
 ESIK = 2.0           # hacim ortalamanın kaç katını geçerse işaretlensin
 HAREKET_ESIK = 0.5   # yön belirlemek için gereken minimum fiyat hareketi (%)
+KASA = 3.5           # dolar
+RISK_YUZDE = 1       # tek işlemde kasanın en fazla yüzde kaçı riske girsin
+MAX_KALDIRAC = 5     # bundan fazla kaldıraç gerekiyorsa RED
 
 
 def mum_verisi(coin):
@@ -66,10 +69,29 @@ def giris_cikis(s):
         stop = fiyat + 1.5 * atr
         hedef = fiyat - 3 * atr
     else:
-        return "Giriş-Çıkış: işlem yok (yön belirsiz, fiyat hareketi küçük)"
-    return (
+        return "Giriş-Çıkış: işlem yok (yön belirsiz, fiyat hareketi küçük)", None
+    metin = (
         f"Giriş-Çıkış ({yon}, öneri emir değil):\n"
         f"  giriş {fiyat:.6g} | zarar durdur {stop:.6g} | kâr al {hedef:.6g}"
+    )
+    return metin, {"fiyat": fiyat, "stop": stop}
+
+
+def risk(plan):
+    mesafe = abs(plan["fiyat"] - plan["stop"]) / plan["fiyat"]
+    if mesafe == 0:
+        return "Risk: RED (zarar durdur mesafesi hesaplanamadı)"
+    risk_usd = KASA * RISK_YUZDE / 100
+    pozisyon = risk_usd / mesafe
+    kaldirac = pozisyon / KASA
+    if kaldirac > MAX_KALDIRAC:
+        return (
+            f"Risk: RED (zarar durdur çok yakın, %{RISK_YUZDE} riske uymak için "
+            f"{kaldirac:.1f}x kaldıraç gerekir, sınır {MAX_KALDIRAC}x)"
+        )
+    return (
+        f"Risk: ONAY | zarar durdurda kayıp ≈ {risk_usd:.3f}$ (kasanın %{RISK_YUZDE}) | "
+        f"pozisyon ≈ {pozisyon:.2f}$ | gereken kaldıraç ≈ {kaldirac:.1f}x"
     )
 
 
@@ -87,7 +109,10 @@ if bul:
         satirlar.append(
             f"{c}: hacim {s['oran']:.1f} kat | fiyat {s['degisim']:+.2f}% | {s['fiyat']:.6g}"
         )
-        satirlar.append(giris_cikis(s))
+        metin, plan = giris_cikis(s)
+        satirlar.append(metin)
+        if plan:
+            satirlar.append(risk(plan))
 else:
     satirlar = ["🔎 Tarayıcı: şu an olağandışı hacim yok"]
 
