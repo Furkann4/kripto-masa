@@ -68,38 +68,26 @@ def giris_cikis(s):
     fiyat = s["fiyat"]
     atr = s["atr"]
     if s["degisim"] >= HAREKET_ESIK:
-        yon = "LONG"
-        stop = fiyat - 1.5 * atr
-        hedef = fiyat + 3 * atr
-    elif s["degisim"] <= -HAREKET_ESIK:
-        yon = "SHORT"
-        stop = fiyat + 1.5 * atr
-        hedef = fiyat - 3 * atr
-    else:
-        return "Giriş-Çıkış: işlem yok (yön belirsiz, fiyat hareketi küçük)", None
-    metin = (
-        f"Giriş-Çıkış ({yon}, öneri emir değil):\n"
-        f"  giriş {fiyat:.6g} | zarar durdur {stop:.6g} | kâr al {hedef:.6g}"
-    )
-    return metin, {"yon": yon, "fiyat": fiyat, "stop": stop, "hedef": hedef}
+        return {"yon": "LONG", "fiyat": fiyat,
+                "stop": fiyat - 1.5 * atr, "hedef": fiyat + 3 * atr}
+    if s["degisim"] <= -HAREKET_ESIK:
+        return {"yon": "SHORT", "fiyat": fiyat,
+                "stop": fiyat + 1.5 * atr, "hedef": fiyat - 3 * atr}
+    return None
 
 
 def risk(plan):
     mesafe = abs(plan["fiyat"] - plan["stop"]) / plan["fiyat"]
     if mesafe == 0:
-        return "Risk: RED (zarar durdur mesafesi hesaplanamadı)", False
+        return {"onay": False, "ozet": "❌ RED (hesaplanamadı)"}
     risk_usd = KASA * RISK_YUZDE / 100
     pozisyon = risk_usd / mesafe
     kaldirac = pozisyon / KASA
     if kaldirac > MAX_KALDIRAC:
-        return (
-            f"Risk: RED (zarar durdur çok yakın, %{RISK_YUZDE} riske uymak için "
-            f"{kaldirac:.1f}x kaldıraç gerekir, sınır {MAX_KALDIRAC}x)"
-        ), False
-    return (
-        f"Risk: ONAY | zarar durdurda kayıp ≈ {risk_usd:.3f}$ (kasanın %{RISK_YUZDE}) | "
-        f"pozisyon ≈ {pozisyon:.2f}$ | gereken kaldıraç ≈ {kaldirac:.1f}x"
-    ), True
+        return {"onay": False,
+                "ozet": f"❌ RED ({kaldirac:.1f}x kaldıraç gerekir, sınır {MAX_KALDIRAC}x)"}
+    return {"onay": True,
+            "ozet": f"✅ kayıp ≈ {risk_usd:.3f}$ · pozisyon ≈ {pozisyon:.2f}$ · {kaldirac:.1f}x"}
 
 
 def suphe(s, plan, risk_onay):
@@ -107,32 +95,22 @@ def suphe(s, plan, risk_onay):
     if s["oran"] < 1.5:
         itirazlar.append("hacim güçlü değil")
     if abs(s["degisim"]) < 0.5:
-        itirazlar.append("son saatteki hareket küçük, gürültü olabilir")
+        itirazlar.append("hareket küçük")
     mesafe = abs(plan["fiyat"] - plan["stop"]) / plan["fiyat"] * 100
     if mesafe < 0.7:
-        itirazlar.append("zarar durdur çok yakın, normal dalgalanmada tetiklenebilir")
+        itirazlar.append("stop çok yakın")
     if plan["yon"] == "LONG" and s["trend24"] < -1:
-        itirazlar.append("24 saatlik trend aşağı, plan trende ters")
+        itirazlar.append("24s trend aşağı")
     if plan["yon"] == "SHORT" and s["trend24"] > 1:
-        itirazlar.append("24 saatlik trend yukarı, plan trende ters")
+        itirazlar.append("24s trend yukarı")
 
     if not risk_onay:
-        karar = "GEÇ"
-        gerekce = "Risk botu RED verdi."
-    else:
-        if len(itirazlar) == 0:
-            karar = "AL"
-        elif len(itirazlar) == 1:
-            karar = "BEKLE"
-        else:
-            karar = "GEÇ"
-        gerekce = "; ".join(itirazlar[:2]) if itirazlar else "belirgin bir itiraz bulamadım"
-    metin = (
-        f"Şüpheci: {karar}\n"
-        f"  gerekçe: {gerekce}\n"
-        f"  not: haberler henüz kontrol edilmiyor"
-    )
-    return metin, karar
+        return "GEÇ", "Risk RED verdi"
+    if len(itirazlar) == 0:
+        return "AL", "belirgin itiraz yok"
+    if len(itirazlar) == 1:
+        return "BEKLE", itirazlar[0]
+    return "GEÇ", "; ".join(itirazlar[:2])
 
 
 def gunlukcu_kaydet(coin, s, plan, risk_onay, karar):
@@ -156,6 +134,16 @@ def gunlukcu_kaydet(coin, s, plan, risk_onay, karar):
         ])
 
 
+def kart(coin, s, plan, r, gerekce):
+    return (
+        f"{coin} · {plan['yon']}\n"
+        f"  Giriş {plan['fiyat']:.6g} · Stop {plan['stop']:.6g} · Hedef {plan['hedef']:.6g}\n"
+        f"  Hacim {s['oran']:.1f}x · Fiyat {s['degisim']:+.2f}%\n"
+        f"  Risk {r['ozet']}\n"
+        f"  Şüpheci: {gerekce}"
+    )
+
+
 def telegram(metin):
     url = f"https://api.telegram.org/bot{token}/sendMessage"
     r = requests.post(url, data={"chat_id": chat_id, "text": metin}, timeout=20)
@@ -163,26 +151,40 @@ def telegram(metin):
 
 
 bul = tarayici()
-kayit_sayisi = 0
-if bul:
-    satirlar = ["🔎 Tarayıcı: hacmi yükselenler (son 1 saatlik mum)"]
-    for c, s in bul:
-        satirlar.append("")
-        satirlar.append(
-            f"{c}: hacim {s['oran']:.1f} kat | fiyat {s['degisim']:+.2f}% | {s['fiyat']:.6g}"
-        )
-        metin, plan = giris_cikis(s)
-        satirlar.append(metin)
-        if plan:
-            risk_metin, onay = risk(plan)
-            satirlar.append(risk_metin)
-            suphe_metin, karar = suphe(s, plan, onay)
-            satirlar.append(suphe_metin)
-            gunlukcu_kaydet(c, s, plan, onay, karar)
-            kayit_sayisi += 1
-    satirlar.append("")
-    satirlar.append(f"📒 Günlükçü: {kayit_sayisi} öneri kaydedildi")
-else:
-    satirlar = ["🔎 Tarayıcı: şu an olağandışı hacim yok"]
 
-telegram("\n".join(satirlar))
+if not bul:
+    telegram("🔎 Kripto Masa: şu an olağandışı hacim yok")
+else:
+    al, bekle, gec, plansiz = [], [], [], []
+    kayit_sayisi = 0
+
+    for c, s in bul:
+        plan = giris_cikis(s)
+        if plan is None:
+            plansiz.append(c)
+            continue
+        r = risk(plan)
+        karar, gerekce = suphe(s, plan, r["onay"])
+        gunlukcu_kaydet(c, s, plan, r["onay"], karar)
+        kayit_sayisi += 1
+        if karar == "AL":
+            al.append(kart(c, s, plan, r, gerekce))
+        elif karar == "BEKLE":
+            bekle.append(kart(c, s, plan, r, gerekce))
+        else:
+            gec.append(f"• {c} {plan['yon']} — {gerekce}")
+
+    bolumler = [f"🔎 Kripto Masa · {len(bul)} coinde hacim hareketi"]
+    if al:
+        bolumler.append("✅ AL\n\n" + "\n\n".join(al))
+    if bekle:
+        bolumler.append("⏳ BEKLE\n\n" + "\n\n".join(bekle))
+    if gec:
+        bolumler.append("⛔ GEÇ\n" + "\n".join(gec))
+    if plansiz:
+        bolumler.append("➖ Plan yok: " + ", ".join(plansiz))
+    bolumler.append(
+        f"📒 {kayit_sayisi} öneri kaydedildi · haberler henüz kontrol edilmiyor"
+    )
+
+    telegram("\n\n".join(bolumler))
