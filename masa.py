@@ -22,7 +22,7 @@ def mum_verisi(coin):
         )
         j = r.json()
         d = j.get("data", [])
-        if j.get("code") != "0" or len(d) < 16:
+        if j.get("code") != "0" or len(d) < 26:
             return None
         acilis = float(d[1][1])
         kapanis = float(d[1][4])
@@ -38,11 +38,15 @@ def mum_verisi(coin):
             trs.append(max(h - l, abs(h - pc), abs(l - pc)))
         atr = sum(trs) / len(trs)
 
+        eski = float(d[25][4])
+        trend24 = (kapanis - eski) / eski * 100
+
         return {
             "fiyat": kapanis,
             "degisim": (kapanis - acilis) / acilis * 100,
             "oran": hacim / ort if ort else 0,
             "atr": atr,
+            "trend24": trend24,
         }
     except Exception:
         return None
@@ -74,13 +78,13 @@ def giris_cikis(s):
         f"Giriş-Çıkış ({yon}, öneri emir değil):\n"
         f"  giriş {fiyat:.6g} | zarar durdur {stop:.6g} | kâr al {hedef:.6g}"
     )
-    return metin, {"fiyat": fiyat, "stop": stop}
+    return metin, {"yon": yon, "fiyat": fiyat, "stop": stop}
 
 
 def risk(plan):
     mesafe = abs(plan["fiyat"] - plan["stop"]) / plan["fiyat"]
     if mesafe == 0:
-        return "Risk: RED (zarar durdur mesafesi hesaplanamadı)"
+        return "Risk: RED (zarar durdur mesafesi hesaplanamadı)", False
     risk_usd = KASA * RISK_YUZDE / 100
     pozisyon = risk_usd / mesafe
     kaldirac = pozisyon / KASA
@@ -88,10 +92,42 @@ def risk(plan):
         return (
             f"Risk: RED (zarar durdur çok yakın, %{RISK_YUZDE} riske uymak için "
             f"{kaldirac:.1f}x kaldıraç gerekir, sınır {MAX_KALDIRAC}x)"
-        )
+        ), False
     return (
         f"Risk: ONAY | zarar durdurda kayıp ≈ {risk_usd:.3f}$ (kasanın %{RISK_YUZDE}) | "
         f"pozisyon ≈ {pozisyon:.2f}$ | gereken kaldıraç ≈ {kaldirac:.1f}x"
+    ), True
+
+
+def suphe(s, plan, risk_onay):
+    itirazlar = []
+    if s["oran"] < 1.5:
+        itirazlar.append("hacim güçlü değil")
+    if abs(s["degisim"]) < 0.5:
+        itirazlar.append("son saatteki hareket küçük, gürültü olabilir")
+    mesafe = abs(plan["fiyat"] - plan["stop"]) / plan["fiyat"] * 100
+    if mesafe < 0.7:
+        itirazlar.append("zarar durdur çok yakın, normal dalgalanmada tetiklenebilir")
+    if plan["yon"] == "LONG" and s["trend24"] < -1:
+        itirazlar.append("24 saatlik trend aşağı, plan trende ters")
+    if plan["yon"] == "SHORT" and s["trend24"] > 1:
+        itirazlar.append("24 saatlik trend yukarı, plan trende ters")
+
+    if not risk_onay:
+        karar = "GEÇ"
+        gerekce = "Risk botu RED verdi."
+    else:
+        if len(itirazlar) == 0:
+            karar = "AL"
+        elif len(itirazlar) == 1:
+            karar = "BEKLE"
+        else:
+            karar = "GEÇ"
+        gerekce = "; ".join(itirazlar[:2]) if itirazlar else "belirgin bir itiraz bulamadım"
+    return (
+        f"Şüpheci: {karar}\n"
+        f"  gerekçe: {gerekce}\n"
+        f"  not: haberler henüz kontrol edilmiyor"
     )
 
 
@@ -112,7 +148,9 @@ if bul:
         metin, plan = giris_cikis(s)
         satirlar.append(metin)
         if plan:
-            satirlar.append(risk(plan))
+            risk_metin, onay = risk(plan)
+            satirlar.append(risk_metin)
+            satirlar.append(suphe(s, plan, onay))
 else:
     satirlar = ["🔎 Tarayıcı: şu an olağandışı hacim yok"]
 
