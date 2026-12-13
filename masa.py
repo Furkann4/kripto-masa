@@ -6,13 +6,11 @@ from datetime import datetime, timezone
 token = os.environ["TELEGRAM_TOKEN"]
 chat_id = os.environ["TELEGRAM_CHAT_ID"]
 
-COINS = ["SOL", "XRP", "NEAR", "HYPE", "TIA", "AVAX",
-         "ZEC", "BNB", "DOGE", "SUI", "PEPE"]
-ESIK = 0.1           # hacim ortalamanın kaç katını geçerse işaretlensin
-HAREKET_ESIK = 0.1   # yön belirlemek için gereken minimum fiyat hareketi (%)
+COINS = ["BTC", "ETH", "BNB", "XRP", "SOL", "LINK", "ADA"]
+ESIK = 1.5           # hacim ortalamanın kaç katını geçerse Tarayıcı işaretlesin
+HAREKET_ESIK = 0.3   # alım planı için gereken minimum yükseliş (%)
 KASA = 3.5           # dolar
 RISK_YUZDE = 1       # tek işlemde kasanın en fazla yüzde kaçı riske girsin
-MAX_KALDIRAC = 5     # bundan fazla kaldıraç gerekiyorsa RED
 KAYIT_DOSYASI = "kayit.csv"
 
 
@@ -65,44 +63,43 @@ def tarayici():
 
 
 def giris_cikis(s):
-    fiyat = s["fiyat"]
-    atr = s["atr"]
+    # Spot: sadece alım planı. Düşüşte plan yok.
     if s["degisim"] >= HAREKET_ESIK:
-        return {"yon": "LONG", "fiyat": fiyat,
-                "stop": fiyat - 1.5 * atr, "hedef": fiyat + 3 * atr}
-    if s["degisim"] <= -HAREKET_ESIK:
-        return {"yon": "SHORT", "fiyat": fiyat,
-                "stop": fiyat + 1.5 * atr, "hedef": fiyat - 3 * atr}
+        fiyat = s["fiyat"]
+        atr = s["atr"]
+        return {
+            "yon": "ALIM",
+            "fiyat": fiyat,
+            "stop": fiyat - 1.5 * atr,
+            "hedef": fiyat + 3 * atr,
+        }
     return None
 
 
 def risk(plan):
-    mesafe = abs(plan["fiyat"] - plan["stop"]) / plan["fiyat"]
-    if mesafe == 0:
-        return {"onay": False, "ozet": "❌ RED (hesaplanamadı)"}
+    mesafe = (plan["fiyat"] - plan["stop"]) / plan["fiyat"]
+    if mesafe <= 0:
+        return {"onay": False, "ozet": "❌ RED (stop mesafesi hesaplanamadı)"}
     risk_usd = KASA * RISK_YUZDE / 100
-    pozisyon = risk_usd / mesafe
-    kaldirac = pozisyon / KASA
-    if kaldirac > MAX_KALDIRAC:
-        return {"onay": False,
-                "ozet": f"❌ RED ({kaldirac:.1f}x kaldıraç gerekir, sınır {MAX_KALDIRAC}x)"}
-    return {"onay": True,
-            "ozet": f"✅ kayıp ≈ {risk_usd:.3f}$ · pozisyon ≈ {pozisyon:.2f}$ · {kaldirac:.1f}x"}
+    pozisyon = min(risk_usd / mesafe, KASA)  # kaldıraç yok, kasayı aşmaz
+    kayip = pozisyon * mesafe
+    return {
+        "onay": True,
+        "ozet": f"✅ pozisyon ≈ {pozisyon:.2f}$ · stop'ta kayıp ≈ {kayip:.3f}$",
+    }
 
 
 def suphe(s, plan, risk_onay):
     itirazlar = []
-    if s["oran"] < 1.5:
-        itirazlar.append("hacim güçlü değil")
+    if s["oran"] < 2.0:
+        itirazlar.append("hacim 2 katın altında")
     if abs(s["degisim"]) < 0.5:
         itirazlar.append("hareket küçük")
-    mesafe = abs(plan["fiyat"] - plan["stop"]) / plan["fiyat"] * 100
+    mesafe = (plan["fiyat"] - plan["stop"]) / plan["fiyat"] * 100
     if mesafe < 0.7:
         itirazlar.append("stop çok yakın")
-    if plan["yon"] == "LONG" and s["trend24"] < -1:
+    if s["trend24"] < -1:
         itirazlar.append("24s trend aşağı")
-    if plan["yon"] == "SHORT" and s["trend24"] > 1:
-        itirazlar.append("24s trend yukarı")
 
     if not risk_onay:
         return "GEÇ", "Risk RED verdi"
@@ -136,7 +133,7 @@ def gunlukcu_kaydet(coin, s, plan, risk_onay, karar):
 
 def kart(coin, s, plan, r, gerekce):
     return (
-        f"{coin} · {plan['yon']}\n"
+        f"{coin} · ALIM\n"
         f"  Giriş {plan['fiyat']:.6g} · Stop {plan['stop']:.6g} · Hedef {plan['hedef']:.6g}\n"
         f"  Hacim {s['oran']:.1f}x · Fiyat {s['degisim']:+.2f}%\n"
         f"  Risk {r['ozet']}\n"
@@ -155,13 +152,16 @@ bul = tarayici()
 if not bul:
     telegram("🔎 Kripto Masa: şu an olağandışı hacim yok")
 else:
-    al, bekle, gec, plansiz = [], [], [], []
+    al, bekle, gec, dusus, belirsiz = [], [], [], [], []
     kayit_sayisi = 0
 
     for c, s in bul:
         plan = giris_cikis(s)
         if plan is None:
-            plansiz.append(c)
+            if s["degisim"] < 0:
+                dusus.append(c)
+            else:
+                belirsiz.append(c)
             continue
         r = risk(plan)
         karar, gerekce = suphe(s, plan, r["onay"])
@@ -172,7 +172,7 @@ else:
         elif karar == "BEKLE":
             bekle.append(kart(c, s, plan, r, gerekce))
         else:
-            gec.append(f"• {c} {plan['yon']} — {gerekce}")
+            gec.append(f"• {c} — {gerekce}")
 
     bolumler = [f"🔎 Kripto Masa · {len(bul)} coinde hacim hareketi"]
     if al:
@@ -181,8 +181,10 @@ else:
         bolumler.append("⏳ BEKLE\n\n" + "\n\n".join(bekle))
     if gec:
         bolumler.append("⛔ GEÇ\n" + "\n".join(gec))
-    if plansiz:
-        bolumler.append("➖ Plan yok: " + ", ".join(plansiz))
+    if dusus:
+        bolumler.append("📉 Düşüşte (spot'ta işlem yok): " + ", ".join(dusus))
+    if belirsiz:
+        bolumler.append("➖ Hareket küçük: " + ", ".join(belirsiz))
     bolumler.append(
         f"📒 {kayit_sayisi} öneri kaydedildi · haberler henüz kontrol edilmiyor"
     )
