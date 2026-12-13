@@ -6,8 +6,8 @@ chat_id = os.environ["TELEGRAM_CHAT_ID"]
 
 COINS = ["SOL", "XRP", "NEAR", "HYPE", "TIA", "AVAX",
          "ZEC", "BNB", "DOGE", "SUI", "PEPE"]
-ESIK = 2.0           # hacim ortalamanın kaç katını geçerse işaretlensin
-HAREKET_ESIK = 0.5   # yön belirlemek için gereken minimum fiyat hareketi (%)
+ESIK = 0.1           # hacim ortalamanın kaç katını geçerse işaretlensin
+HAREKET_ESIK = 0.1   # yön belirlemek için gereken minimum fiyat hareketi (%)
 KASA = 3.5           # dolar
 RISK_YUZDE = 1       # tek işlemde kasanın en fazla yüzde kaçı riske girsin
 MAX_KALDIRAC = 5     # bundan fazla kaldıraç gerekiyorsa RED
