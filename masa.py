@@ -1,5 +1,7 @@
 import os
+import csv
 import requests
+from datetime import datetime, timezone
 
 token = os.environ["TELEGRAM_TOKEN"]
 chat_id = os.environ["TELEGRAM_CHAT_ID"]
@@ -11,6 +13,7 @@ HAREKET_ESIK = 0.1   # yön belirlemek için gereken minimum fiyat hareketi (%)
 KASA = 3.5           # dolar
 RISK_YUZDE = 1       # tek işlemde kasanın en fazla yüzde kaçı riske girsin
 MAX_KALDIRAC = 5     # bundan fazla kaldıraç gerekiyorsa RED
+KAYIT_DOSYASI = "kayit.csv"
 
 
 def mum_verisi(coin):
@@ -78,7 +81,7 @@ def giris_cikis(s):
         f"Giriş-Çıkış ({yon}, öneri emir değil):\n"
         f"  giriş {fiyat:.6g} | zarar durdur {stop:.6g} | kâr al {hedef:.6g}"
     )
-    return metin, {"yon": yon, "fiyat": fiyat, "stop": stop}
+    return metin, {"yon": yon, "fiyat": fiyat, "stop": stop, "hedef": hedef}
 
 
 def risk(plan):
@@ -124,11 +127,33 @@ def suphe(s, plan, risk_onay):
         else:
             karar = "GEÇ"
         gerekce = "; ".join(itirazlar[:2]) if itirazlar else "belirgin bir itiraz bulamadım"
-    return (
+    metin = (
         f"Şüpheci: {karar}\n"
         f"  gerekçe: {gerekce}\n"
         f"  not: haberler henüz kontrol edilmiyor"
     )
+    return metin, karar
+
+
+def gunlukcu_kaydet(coin, s, plan, risk_onay, karar):
+    yeni = not os.path.exists(KAYIT_DOSYASI)
+    with open(KAYIT_DOSYASI, "a", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        if yeni:
+            w.writerow(["tarih_utc", "coin", "yon", "giris", "zarar_durdur",
+                        "kar_al", "hacim_kat", "degisim_yuzde", "risk", "suphe"])
+        w.writerow([
+            datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"),
+            coin,
+            plan["yon"],
+            f"{plan['fiyat']:.8g}",
+            f"{plan['stop']:.8g}",
+            f"{plan['hedef']:.8g}",
+            f"{s['oran']:.2f}",
+            f"{s['degisim']:.2f}",
+            "ONAY" if risk_onay else "RED",
+            karar,
+        ])
 
 
 def telegram(metin):
@@ -138,6 +163,7 @@ def telegram(metin):
 
 
 bul = tarayici()
+kayit_sayisi = 0
 if bul:
     satirlar = ["🔎 Tarayıcı: hacmi yükselenler (son 1 saatlik mum)"]
     for c, s in bul:
@@ -150,7 +176,12 @@ if bul:
         if plan:
             risk_metin, onay = risk(plan)
             satirlar.append(risk_metin)
-            satirlar.append(suphe(s, plan, onay))
+            suphe_metin, karar = suphe(s, plan, onay)
+            satirlar.append(suphe_metin)
+            gunlukcu_kaydet(c, s, plan, onay, karar)
+            kayit_sayisi += 1
+    satirlar.append("")
+    satirlar.append(f"📒 Günlükçü: {kayit_sayisi} öneri kaydedildi")
 else:
     satirlar = ["🔎 Tarayıcı: şu an olağandışı hacim yok"]
 
