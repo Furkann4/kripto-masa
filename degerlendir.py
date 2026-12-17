@@ -1,5 +1,6 @@
 import os
 import csv
+import time
 import requests
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
@@ -9,7 +10,11 @@ chat_id = os.environ["TELEGRAM_CHAT_ID"]
 
 KAYIT = "kayit.csv"
 SONUC = "sonuc.csv"
-PENCERE_SAAT = 24
+PENCERE_SAAT = 24     # giriş yapıldıktan sonra kaç saat izlenecek
+GECIKME_SAAT = 1      # sinyalden kaç saat sonra girilmiş sayılsın (0 = anında)
+UCRET_YUZDE = 0.10    # borsa komisyonu (her yön için, tahmini)
+KAYMA_YUZDE = 0.05    # fiyat kayması (her yön için, tahmini)
+MALIYET = 2 * (UCRET_YUZDE + KAYMA_YUZDE)  # alış + satış toplam maliyet (%)
 
 
 def oku(dosya):
@@ -20,13 +25,14 @@ def oku(dosya):
 
 
 def mumlar(coin, bas_ms):
+    time.sleep(0.3)  # OKX istek sınırına takılmamak için
     r = requests.get(
         "https://www.okx.com/api/v5/market/history-candles",
         params={
             "instId": f"{coin}-USDT",
             "bar": "1H",
             "before": str(bas_ms - 1),
-            "after": str(bas_ms + PENCERE_SAAT * 3600 * 1000),
+            "after": str(bas_ms + (PENCERE_SAAT + GECIKME_SAAT) * 3600 * 1000),
             "limit": "100",
         },
         timeout=20,
@@ -44,22 +50,26 @@ def degerlendir(satir):
     saat = zaman.replace(minute=0, second=0, microsecond=0)
     bas_ms = int(saat.timestamp() * 1000)
     d = mumlar(satir["coin"], bas_ms)
-    if d is None or len(d) < PENCERE_SAAT:
+    if d is None or len(d) < PENCERE_SAAT + GECIKME_SAAT:
         return None
 
-    giris = float(satir["giris"])
     stop = float(satir["zarar_durdur"])
     hedef = float(satir["kar_al"])
 
-    for m in d[:PENCERE_SAAT]:
+    giris = float(d[GECIKME_SAAT][1])  # gecikmeli giriş: o mumun açılış fiyatı
+    if giris <= stop or giris >= hedef:
+        return "ATLANDI", 0.0
+
+    pencere = d[GECIKME_SAAT:GECIKME_SAAT + PENCERE_SAAT]
+    for m in pencere:
         yuksek = float(m[2])
         dusuk = float(m[3])
         if dusuk <= stop:  # aynı mumda ikisi de olduysa kötümser: STOP
-            return "STOP", (stop - giris) / giris * 100
+            return "STOP", (stop - giris) / giris * 100 - MALIYET
         if yuksek >= hedef:
-            return "HEDEF", (hedef - giris) / giris * 100
-    son = float(d[PENCERE_SAAT - 1][4])
-    return "ACIK", (son - giris) / giris * 100
+            return "HEDEF", (hedef - giris) / giris * 100 - MALIYET
+    son = float(pencere[-1][4])
+    return "ACIK", (son - giris) / giris * 100 - MALIYET
 
 
 def telegram(metin):
@@ -87,16 +97,24 @@ def haftalik_ozet(sonuclar, simdi):
         grup = [s for s in secili if s["karar"] == karar]
         if not grup:
             continue
-        hedef = sum(1 for s in grup if s["sonuc"] == "HEDEF")
-        stop = sum(1 for s in grup if s["sonuc"] == "STOP")
-        acik = sum(1 for s in grup if s["sonuc"] == "ACIK")
-        ort = sum(float(s["getiri_yuzde"]) for s in grup) / len(grup)
+        gecerli = [s for s in grup if s["sonuc"] != "ATLANDI"]
+        atlandi = len(grup) - len(gecerli)
+        hedef = sum(1 for s in gecerli if s["sonuc"] == "HEDEF")
+        stop = sum(1 for s in gecerli if s["sonuc"] == "STOP")
+        acik = sum(1 for s in gecerli if s["sonuc"] == "ACIK")
+        if gecerli:
+            ort = sum(float(s["getiri_yuzde"]) for s in gecerli) / len(gecerli)
+            ort_metin = f"{ort:+.2f}%"
+        else:
+            ort_metin = "-"
         satirlar.append(
             f"{karar}: {len(grup)} öneri · hedef {hedef} · stop {stop} · açık {acik} · "
-            f"ort. getiri {ort:+.2f}%"
+            f"atlandı {atlandi} · ort. net getiri {ort_metin}"
         )
     satirlar.append("")
-    satirlar.append("Kâğıt üstü sonuçtur, işlem ücretleri dahil değil.")
+    satirlar.append(
+        f"Kâğıt üstü. {GECIKME_SAAT} saat gecikmeli giriş, tahmini maliyet %{MALIYET:.2f} dahil."
+    )
     telegram("\n".join(satirlar))
 
 
@@ -112,8 +130,8 @@ for k in kayitlar:
     zaman = datetime.strptime(k["tarih_utc"], "%Y-%m-%d %H:%M").replace(
         tzinfo=timezone.utc
     )
-    if simdi - zaman < timedelta(hours=PENCERE_SAAT + 2):
-        continue  # henüz 24 saat dolmadı
+    if simdi - zaman < timedelta(hours=PENCERE_SAAT + GECIKME_SAAT + 2):
+        continue  # henüz pencere dolmadı
     try:
         sonuc = degerlendir(k)
     except Exception:
