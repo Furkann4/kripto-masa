@@ -150,7 +150,7 @@ def telegram(metin):
 bul = tarayici()
 
 if not bul:
-    telegram("🔎 Kripto Masa: şu an olağandışı hacim yok")
+    print("olağandışı hacim yok")
 else:
     al, bekle, gec, dusus, belirsiz = [], [], [], [], []
     kayit_sayisi = 0
@@ -189,4 +189,7 @@ else:
         f"📒 {kayit_sayisi} öneri kaydedildi · haberler henüz kontrol edilmiyor"
     )
 
-    telegram("\n\n".join(bolumler))
+    if kayit_sayisi > 0:
+        telegram("\n\n".join(bolumler))
+    else:
+        print("plan yok, mesaj gönderilmedi")
