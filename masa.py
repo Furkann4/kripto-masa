@@ -3,6 +3,8 @@ import csv
 import requests
 from datetime import datetime, timezone
 
+from haberci import haber_cek, coin_haberleri
+
 token = os.environ["TELEGRAM_TOKEN"]
 chat_id = os.environ["TELEGRAM_CHAT_ID"]
 
@@ -131,19 +133,44 @@ def gunlukcu_kaydet(coin, s, plan, risk_onay, karar):
         ])
 
 
-def kart(coin, s, plan, r, gerekce):
+def haber_satirlari(coin, haberler):
+    if haberler is None:
+        return "  📰 Haber: alınamadı"
+    liste = coin_haberleri(coin, haberler)
+    if not liste:
+        return "  📰 Haber: son 24 saatte eşleşen başlık yok"
+    satirlar = ["  📰 Haberler (İngilizce başlıklar):"]
+    for h in liste:
+        baslik = h["baslik"]
+        if len(baslik) > 90:
+            baslik = baslik[:87] + "..."
+        satirlar.append(f"  • {h['kaynak']}: {baslik}")
+        satirlar.append(f"    {h['link']}")
+    return "\n".join(satirlar)
+
+
+def kart(coin, s, plan, r, gerekce, haberler):
     return (
         f"{coin} · ALIM\n"
         f"  Giriş {plan['fiyat']:.6g} · Stop {plan['stop']:.6g} · Hedef {plan['hedef']:.6g}\n"
         f"  Hacim {s['oran']:.1f}x · Fiyat {s['degisim']:+.2f}%\n"
         f"  Risk {r['ozet']}\n"
-        f"  Şüpheci: {gerekce}"
+        f"  Şüpheci: {gerekce}\n"
+        f"{haber_satirlari(coin, haberler)}"
     )
 
 
 def telegram(metin):
     url = f"https://api.telegram.org/bot{token}/sendMessage"
-    r = requests.post(url, data={"chat_id": chat_id, "text": metin}, timeout=20)
+    r = requests.post(
+        url,
+        data={
+            "chat_id": chat_id,
+            "text": metin,
+            "disable_web_page_preview": "true",
+        },
+        timeout=20,
+    )
     print(r.status_code, r.text)
 
 
@@ -152,7 +179,8 @@ bul = tarayici()
 if not bul:
     print("olağandışı hacim yok")
 else:
-    al, bekle, gec, dusus, belirsiz = [], [], [], [], []
+    planlar = []
+    dusus, belirsiz = [], []
     kayit_sayisi = 0
 
     for c, s in bul:
@@ -167,10 +195,23 @@ else:
         karar, gerekce = suphe(s, plan, r["onay"])
         gunlukcu_kaydet(c, s, plan, r["onay"], karar)
         kayit_sayisi += 1
+        planlar.append((c, s, plan, r, karar, gerekce))
+
+    haberler = None
+    if any(p[4] in ("AL", "BEKLE") for p in planlar):
+        try:
+            haberler, _ = haber_cek()
+            if not haberler:
+                haberler = None
+        except Exception:
+            haberler = None
+
+    al, bekle, gec = [], [], []
+    for c, s, plan, r, karar, gerekce in planlar:
         if karar == "AL":
-            al.append(kart(c, s, plan, r, gerekce))
+            al.append(kart(c, s, plan, r, gerekce, haberler))
         elif karar == "BEKLE":
-            bekle.append(kart(c, s, plan, r, gerekce))
+            bekle.append(kart(c, s, plan, r, gerekce, haberler))
         else:
             gec.append(f"• {c} — {gerekce}")
 
@@ -185,9 +226,7 @@ else:
         bolumler.append("📉 Düşüşte (spot'ta işlem yok): " + ", ".join(dusus))
     if belirsiz:
         bolumler.append("➖ Hareket küçük: " + ", ".join(belirsiz))
-    bolumler.append(
-        f"📒 {kayit_sayisi} öneri kaydedildi · haberler henüz kontrol edilmiyor"
-    )
+    bolumler.append(f"📒 {kayit_sayisi} öneri kaydedildi")
 
     if kayit_sayisi > 0:
         telegram("\n\n".join(bolumler))
